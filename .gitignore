@@ -1,0 +1,30 @@
+# 不要把任何真实凭证提交到仓库
+.env
+.env.local
+.env.*.local
+k8s/secret.yaml
+
+# 部署时从 ~/Documents/.../data/baseline 拷贝进来的, 不属于源码
+backend/baselines/
+
+# 运行时数据库 (聊天会话/LangGraph checkpoint), alembic 会自动建空表, 不进仓库
+backend/data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / Vite
+node_modules/
+dist/
+.vite/
+*.log
+
+# OS
+.DS_Store

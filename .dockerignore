@@ -1,0 +1,30 @@
+# Docker build context 排除 — 让镜像干净 & build 快.
+
+# Python 开发产物
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+
+# venv (镜像里 pip install 重装, 不要拷本机的)
+backend/.venv
+backend/aiopsagent.egg-info
+
+# 本地数据 (SQLite, 镜像里用 emptyDir/PVC)
+backend/data
+
+# 前端开发产物 (stage 1 重新 build, 不要拷本机的)
+web/node_modules
+web/dist
+web/.vite
+
+# IDE / OS
+.git
+.gitignore
+.idea
+.vscode
+.DS_Store
+
+# 文档 — 不影响 runtime, 减小 build context
+*.md

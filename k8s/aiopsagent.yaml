@@ -1,0 +1,149 @@
+# aiopsagent — 作为 boutique 命名空间的第 12 个微服务部署.
+#
+# 包含: ServiceAccount + ClusterRole(最小权限) + Binding + Deployment + Service(NodePort).
+# Secret (DEEPSEEK_API_KEY) 单独管, 见 secret.yaml.example.
+#
+# 部署:
+#   cp k8s/secret.yaml.example k8s/secret.yaml  # 编辑填入你的 API key
+#   kubectl apply -f k8s/secret.yaml
+#   kubectl apply -f k8s/aiopsagent.yaml
+#   minikube service aiopsagent -n boutique --url  # 拿浏览器访问 URL
+
+---
+# ─── ServiceAccount ──────────────────────────────────────────────────
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aiopsagent
+  namespace: boutique
+
+---
+# ─── ClusterRole (最小权限原则: 只给工具用得到的) ────────────────────
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: aiopsagent
+rules:
+  # 读 — 给 list_boutique_pods / describe_pod / get_pod_logs / get_service_topology 用
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "services", "endpoints", "namespaces", "events"]
+    verbs: ["get", "list", "watch"]
+  # 读 nodes — 给 OpsPanel /api/ops/links 拿 node IP 拼 NodePort URL 用
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+  # 读写 deployment — 给 scale_deployment / rollout_restart_deployment 用
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  # 删 pod — 给 restart_pod 用 (delete pod 触发 Deployment 重建)
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
+  # ChaosMesh CRD 全权 — 给 inject_chaos / cancel_chaos / list_active_chaos 用
+  # ChaosMesh kind 多 (PodChaos / NetworkChaos / StressChaos / IOChaos / ...), 通配最省事
+  - apiGroups: ["chaos-mesh.org"]
+    resources: ["*"]
+    verbs: ["*"]
+
+---
+# ─── ClusterRoleBinding ──────────────────────────────────────────────
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: aiopsagent
+subjects:
+  - kind: ServiceAccount
+    name: aiopsagent
+    namespace: boutique
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: aiopsagent
+
+---
+# ─── Deployment ──────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiopsagent
+  namespace: boutique
+  labels:
+    app: aiopsagent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aiopsagent
+  template:
+    metadata:
+      labels:
+        app: aiopsagent
+    spec:
+      serviceAccountName: aiopsagent
+      containers:
+        - name: aiopsagent
+          image: boutique-local/aiopsagent:v1
+          # 本地 minikube image build 推到 containerd, 不走 registry
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8081
+              name: http
+          envFrom:
+            - secretRef:
+                name: aiopsagent-secrets
+          env:
+            # 集群内 DNS, 不走 NodePort
+            - name: PROMETHEUS_URL
+              value: http://prometheus.monitoring:9090
+            - name: K8S_NAMESPACE
+              value: boutique
+            - name: AIOPSAGENT_ENV
+              value: cluster
+            # baseline 数据在镜像内的位置 (Dockerfile 已设默认, 这里显式重申)
+            - name: BASELINE_DIR
+              value: /app/backend/baselines
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+          # 等 lifespan (alembic + init_agent_runtime) 跑完才接流量
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 6
+          # SQLite 数据 — emptyDir, 演示用 (Pod 重启清空; 要持久化换成 PVC)
+          volumeMounts:
+            - name: data
+              mountPath: /app/backend/data
+      volumes:
+        - name: data
+          emptyDir: {}
+
+---
+# ─── Service (NodePort 30100, 跟其他服务错开) ────────────────────────
+# 集群里现有 NodePort: 31090 (Prometheus) / 31300 (Grafana) /
+#   32429 + 30892 (ChaosMesh dashboard). boutique/frontend-external 是
+#   LoadBalancer 类型, 走 `minikube service` 临时 tunnel, 不占固定 NodePort.
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiopsagent
+  namespace: boutique
+  labels:
+    app: aiopsagent
+spec:
+  type: NodePort
+  selector:
+    app: aiopsagent
+  ports:
+    - name: http
+      port: 8081
+      targetPort: 8081
+      nodePort: 30100
